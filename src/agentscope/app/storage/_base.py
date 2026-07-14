@@ -8,6 +8,8 @@ from typing import Any, Self
 from ._model import (
     AgentRecord,
     CredentialRecord,
+    RunRecord,
+    RunStepRecord,
     ScheduleRecord,
     SessionRecord,
     SessionConfig,
@@ -524,4 +526,97 @@ class StorageBase(ABC):
             `bool`:
                 ``True`` if the team record existed and was deleted,
                 ``False`` if not found.
+        """
+
+    # ------------------------------------------------------------------
+    # Run and run-step persistence (Phase 1)
+    # ------------------------------------------------------------------
+
+    @abstractmethod
+    async def upsert_run(self, run: RunRecord) -> str:
+        """Create or update a run record.
+
+        Args:
+            run (`RunRecord`): The run record to persist.
+
+        Returns:
+            `str`: The run id.
+        """
+
+    @abstractmethod
+    async def get_run(self, run_id: str) -> RunRecord | None:
+        """Fetch a single run record by id.
+
+        Args:
+            run_id (`str`): The run id.
+
+        Returns:
+            `RunRecord | None`: The record, or ``None`` if not found.
+        """
+
+    @abstractmethod
+    async def get_run_by_idempotency_key(
+        self,
+        tenant_id: str,
+        idempotency_key: str,
+    ) -> RunRecord | None:
+        """Fetch a run by its idempotency key within a tenant.
+
+        Args:
+            tenant_id (`str`): The tenant scope.
+            idempotency_key (`str`): The client-supplied idempotency key.
+
+        Returns:
+            `RunRecord | None`: The matching run, or ``None``.
+        """
+
+    @abstractmethod
+    async def list_runs(
+        self,
+        tenant_id: str,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> list[RunRecord]:
+        """List runs for a tenant, optionally filtered by session.
+
+        Args:
+            tenant_id (`str`): The tenant scope.
+            session_id (`str | None`): Optional session filter.
+            limit (`int`): Maximum runs to return.
+
+        Returns:
+            `list[RunRecord]`: Runs newest-first.
+        """
+
+    @abstractmethod
+    async def upsert_run_step(self, step: RunStepRecord) -> str:
+        """Create or update a run step record.
+
+        Args:
+            step (`RunStepRecord`): The step record to persist.
+
+        Returns:
+            `str`: The step id.
+        """
+
+    @abstractmethod
+    async def get_run_step(self, step_id: str) -> RunStepRecord | None:
+        """Fetch a single run step record by id.
+
+        Args:
+            step_id (`str`): The step id.
+
+        Returns:
+            `RunStepRecord | None`: The record, or ``None`` if not found.
+        """
+
+    @abstractmethod
+    async def list_run_steps(self, run_id: str) -> list[RunStepRecord]:
+        """List all steps for a run, in creation order.
+
+        Args:
+            run_id (`str`): The run id.
+
+        Returns:
+            `list[RunStepRecord]`: All steps for the run.
         """

@@ -14,17 +14,19 @@ from pydantic import BaseModel, Field
 
 
 class ProtocolType(str, Enum):
-    """The three supported ingress protocols.
+    """The supported ingress protocols.
 
     Values:
         ANTHROPIC: Anthropic Messages API (``POST /v1/messages``).
         CLAUDE_CODE: Claude Code Agent SDK (``Transport`` or HTTP).
         OPENCODE: OpenCode SDK.
+        OPENAI_COMPATIBLE: OpenAI Chat Completions API.
     """
 
     ANTHROPIC = "anthropic"
     CLAUDE_CODE = "claude_code"
     OPENCODE = "opencode"
+    OPENAI_COMPATIBLE = "openai_compatible"
 
 
 class ToolExecutionMode(str, Enum):

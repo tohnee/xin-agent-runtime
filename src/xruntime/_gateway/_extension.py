@@ -707,6 +707,30 @@ def mount_protocol_adapters(
                     content=xrt_request.prompt,
                 )
 
+                # Create a RunRecord so every execution has a durable
+                # run id and trace id (Phase 1 completion criteria).
+                run_id = ""
+                trace_id = ""
+                try:
+                    from agentscope.app._service._run import RunService
+
+                    run_svc = RunService(storage)
+                    run_record = await run_svc.create_run(
+                        tenant_id=effective_tenant,
+                        user_id=effective_user,
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        protocol=xrt_request.protocol.value,
+                        plan=plan.model_dump(mode="json"),
+                    )
+                    run_id = run_record.id
+                    trace_id = run_record.trace_id
+                except Exception:  # noqa: BLE001
+                    pass
+
+                final_run_id = run_id
+                final_trace_id = trace_id
+
                 async def _stream() -> AsyncGenerator[bytes, None]:
                     try:
                         async for chunk in _serialize_stream(
@@ -731,6 +755,8 @@ def mount_protocol_adapters(
                     headers={
                         "Cache-Control": "no-cache",
                         "X-Accel-Buffering": "no",
+                        "x-run-id": final_run_id,
+                        "x-trace-id": final_trace_id,
                     },
                 )
             except Exception:

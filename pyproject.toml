@@ -167,4 +167,14 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "e2e: end-to-end tests requiring real API keys (deselect with '-m \"not e2e\"')",
+    "unit: fast unit tests",
+    "integration: tests requiring local services",
+    "security: boundary and abuse tests",
+    "acceptance: production-behavior acceptance tests",
+    "perf: performance and load tests",
+    "redis: requires Redis",
+    "postgres: requires PostgreSQL",
+    "docker: requires Docker",
+    "network: requires network",
+    "real_keys: requires real provider API keys",
 ]

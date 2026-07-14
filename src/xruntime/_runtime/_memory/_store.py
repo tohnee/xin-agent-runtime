@@ -22,20 +22,39 @@ class MemoryStore:
     def __init__(
         self,
         min_confidence: float = 0.0,
+        enabled: bool = True,
     ) -> None:
-        """Initialize the store."""
+        """Initialize the store.
+
+        Args:
+            min_confidence (`float`):
+                Minimum confidence to include in search results.
+            enabled (`bool`):
+                Whether memory extraction is enabled. When False,
+                ``add`` is a no-op (opt-out).
+        """
         self._items: dict[str, MemoryItem] = {}
         self._min_confidence = min_confidence
+        self._enabled = enabled
+
+    @property
+    def enabled(self) -> bool:
+        """`bool`: Whether memory extraction is enabled."""
+        return self._enabled
 
     def add(self, item: MemoryItem) -> str:
         """Add or update a memory item.
+
+        When the store is disabled (opt-out), this is a no-op.
 
         Args:
             item (`MemoryItem`): The memory to store.
 
         Returns:
-            `str`: The memory ID.
+            `str`: The memory ID (empty string when disabled).
         """
+        if not self._enabled:
+            return ""
         self._items[item.id] = item
         return item.id
 

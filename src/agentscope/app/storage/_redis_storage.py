@@ -11,6 +11,8 @@ from ._base import StorageBase
 from ._model import (
     AgentRecord,
     CredentialRecord,
+    RunRecord,
+    RunStepRecord,
     ScheduleRecord,
     SessionRecord,
     SessionConfig,
@@ -73,6 +75,18 @@ class RedisStorage(StorageBase):
 
         team: str = "agentscope:user:{user_id}:team:{team_id}"
         team_index: str = "agentscope:user:{user_id}:teams"
+
+        # Run and run-step records (Phase 1).
+        run: str = "agentscope:tenant:{tenant_id}:run:{run_id}"
+        run_index: str = "agentscope:tenant:{tenant_id}:runs"
+        run_session_index: str = (
+            "agentscope:tenant:{tenant_id}:session:{session_id}:runs"
+        )
+        run_idem: str = (
+            "agentscope:tenant:{tenant_id}:run_idem:{idempotency_key}"
+        )
+        run_step: str = "agentscope:run:{run_id}:step:{step_id}"
+        run_step_index: str = "agentscope:run:{run_id}:steps"
 
     def __init__(
         self,
@@ -1145,3 +1159,215 @@ class RedisStorage(StorageBase):
         index_key = self._key(self.key_config.team_index, user_id=user_id)
         await self._client.srem(index_key, team_id)
         return bool(existed)
+
+    # ------------------------------------------------------------------
+    # Run and run-step persistence (Phase 1)
+    # ------------------------------------------------------------------
+
+    async def upsert_run(self, run: RunRecord) -> str:
+        """Persist a run record and index it by tenant and idempotency key.
+
+        Args:
+            run (`RunRecord`): The run record to persist.
+
+        Returns:
+            `str`: The run id.
+        """
+        key = self._key(
+            self.key_config.run,
+            tenant_id=run.tenant_id,
+            run_id=run.id,
+        )
+        await self._set_with_ttl(key, run.model_dump_json())
+        # Global run_id -> tenant_id lookup for tenant-agnostic get_run.
+        global_key = f"agentscope:run_id:{run.id}"
+        await self._set_with_ttl(global_key, run.tenant_id)
+        index_key = self._key(
+            self.key_config.run_index,
+            tenant_id=run.tenant_id,
+        )
+        await self._client.sadd(index_key, run.id)
+        sess_key = self._key(
+            self.key_config.run_session_index,
+            tenant_id=run.tenant_id,
+            session_id=run.session_id,
+        )
+        await self._client.sadd(sess_key, run.id)
+        if run.idempotency_key:
+            idem_key = self._key(
+                self.key_config.run_idem,
+                tenant_id=run.tenant_id,
+                idempotency_key=run.idempotency_key,
+            )
+            await self._set_with_ttl(idem_key, run.id)
+        return run.id
+
+    async def get_run(self, run_id: str) -> RunRecord | None:
+        """Fetch a run by id across all tenants.
+
+        Uses a global lookup key (``agentscope:run_id:{run_id}``) set
+        during :meth:`upsert_run` to resolve the tenant, then fetches
+        the record.
+
+        Args:
+            run_id (`str`): The run id.
+
+        Returns:
+            `RunRecord | None`: The record, or ``None``.
+        """
+        global_key = f"agentscope:run_id:{run_id}"
+        tenant_id = await self._client.get(global_key)
+        if not tenant_id:
+            return None
+        key = self._key(
+            self.key_config.run,
+            tenant_id=tenant_id,
+            run_id=run_id,
+        )
+        raw = await self._client.get(key)
+        return RunRecord.model_validate_json(raw) if raw else None
+
+    async def get_run_by_idempotency_key(
+        self,
+        tenant_id: str,
+        idempotency_key: str,
+    ) -> RunRecord | None:
+        """Fetch a run by its idempotency key within a tenant.
+
+        Args:
+            tenant_id (`str`): The tenant scope.
+            idempotency_key (`str`): The idempotency key.
+
+        Returns:
+            `RunRecord | None`: The matching run, or ``None``.
+        """
+        idem_key = self._key(
+            self.key_config.run_idem,
+            tenant_id=tenant_id,
+            idempotency_key=idempotency_key,
+        )
+        run_id = await self._client.get(idem_key)
+        if not run_id:
+            return None
+        key = self._key(
+            self.key_config.run,
+            tenant_id=tenant_id,
+            run_id=run_id,
+        )
+        raw = await self._client.get(key)
+        return RunRecord.model_validate_json(raw) if raw else None
+
+    async def list_runs(
+        self,
+        tenant_id: str,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> list[RunRecord]:
+        """List runs for a tenant, optionally filtered by session.
+
+        Args:
+            tenant_id (`str`): The tenant scope.
+            session_id (`str | None`): Optional session filter.
+            limit (`int`): Maximum runs to return.
+
+        Returns:
+            `list[RunRecord]`: Runs newest-first.
+        """
+        if session_id is not None:
+            idx_key = self._key(
+                self.key_config.run_session_index,
+                tenant_id=tenant_id,
+                session_id=session_id,
+            )
+        else:
+            idx_key = self._key(
+                self.key_config.run_index,
+                tenant_id=tenant_id,
+            )
+        ids = await self._client.smembers(idx_key)
+        records: list[RunRecord] = []
+        for run_id in ids:
+            key = self._key(
+                self.key_config.run,
+                tenant_id=tenant_id,
+                run_id=run_id,
+            )
+            raw = await self._client.get(key)
+            if raw:
+                records.append(RunRecord.model_validate_json(raw))
+        records.sort(key=lambda r: r.created_at, reverse=True)
+        return records[:limit]
+
+    async def upsert_run_step(self, step: RunStepRecord) -> str:
+        """Persist a run step record and index it under its run.
+
+        Args:
+            step (`RunStepRecord`): The step record to persist.
+
+        Returns:
+            `str`: The step id.
+        """
+        key = self._key(
+            self.key_config.run_step,
+            run_id=step.run_id,
+            step_id=step.id,
+        )
+        await self._set_with_ttl(key, step.model_dump_json())
+        # Global step_id -> run_id lookup for get_run_step.
+        global_key = f"agentscope:run_step_id:{step.id}"
+        await self._set_with_ttl(global_key, step.run_id)
+        idx_key = self._key(
+            self.key_config.run_step_index,
+            run_id=step.run_id,
+        )
+        await self._client.sadd(idx_key, step.id)
+        return step.id
+
+    async def get_run_step(self, step_id: str) -> RunStepRecord | None:
+        """Fetch a step by id. Uses a global lookup key.
+
+        Args:
+            step_id (`str`): The step id.
+
+        Returns:
+            `RunStepRecord | None`: The record, or ``None``.
+        """
+        # Global lookup key set during upsert.
+        global_key = f"agentscope:run_step_id:{step_id}"
+        run_id = await self._client.get(global_key)
+        if not run_id:
+            return None
+        key = self._key(
+            self.key_config.run_step,
+            run_id=run_id,
+            step_id=step_id,
+        )
+        raw = await self._client.get(key)
+        return RunStepRecord.model_validate_json(raw) if raw else None
+
+    async def list_run_steps(self, run_id: str) -> list[RunStepRecord]:
+        """List all steps for a run in creation order.
+
+        Args:
+            run_id (`str`): The run id.
+
+        Returns:
+            `list[RunStepRecord]`: All steps for the run.
+        """
+        idx_key = self._key(
+            self.key_config.run_step_index,
+            run_id=run_id,
+        )
+        ids = await self._client.smembers(idx_key)
+        records: list[RunStepRecord] = []
+        for step_id in ids:
+            key = self._key(
+                self.key_config.run_step,
+                run_id=run_id,
+                step_id=step_id,
+            )
+            raw = await self._client.get(key)
+            if raw:
+                records.append(RunStepRecord.model_validate_json(raw))
+        records.sort(key=lambda s: s.created_at)
+        return records
